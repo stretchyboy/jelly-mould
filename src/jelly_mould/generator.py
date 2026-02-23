@@ -1,0 +1,351 @@
+"""Core mould generation logic."""
+
+from pathlib import Path
+from typing import Tuple
+import numpy as np
+import stl_reader
+from solid2 import debug
+from solid2.extensions.bosl2 import heightfield, cube
+from loguru import logger
+from rich.progress import Progress, SpinnerColumn, TextColumn
+
+from jelly_mould.config import MouldConfig
+
+
+class MouldGenerator:
+    """Generator for creating jelly moulds from STL files."""
+    
+    def __init__(self, config: MouldConfig):
+        """
+        Initialize the mould generator.
+        
+        Args:
+            config: Configuration for mould generation
+        """
+        self.config = config
+        self.vertices = None
+        self.indices = None
+        self.grid = None
+        self.outer_grid = None
+        self.sizes_mm = None
+        
+    def load_stl(self, stl_path: Path) -> None:
+        """
+        Load STL file and prepare vertices.
+        
+        Args:
+            stl_path: Path to the STL file
+        """
+        logger.info(f"Loading STL file: {stl_path}")
+        self.vertices, self.indices = stl_reader.read(str(stl_path))
+        logger.debug(f"Loaded {len(self.vertices)} vertices and {len(self.indices)} triangles")
+        
+    def process_vertices(self) -> np.ndarray:
+        """
+        Process and filter vertices based on configuration.
+        
+        Returns:
+            Processed and scaled vertices
+        """
+        logger.info("Processing vertices...")
+        
+        # Zero the vertices
+        zeroed = self.vertices - self.vertices.min(axis=0)
+        maxes = zeroed.max(axis=0)
+        
+        # Filter by height
+        filter_height = self.config.sample_height_ratio * maxes[2]
+        logger.debug(f"Filter height: {filter_height:.2f}")
+        
+        idx = np.where(zeroed[:, 2] > filter_height)
+        samples = zeroed[idx]
+        logger.debug(f"Filtered to {len(samples)} samples")
+        
+        # Zero samples
+        minimums = samples.min(axis=0)
+        zeroed_samples_translation = [minimums[0], minimums[1], 0]
+        zeroed_samples = samples - zeroed_samples_translation
+        
+        maxes = zeroed_samples.max(axis=0)
+        
+        # Scale to slices
+        slice_length = max(maxes) / (self.config.slices - 1)
+        logger.info(f"Slices: {self.config.slices}, Slice length: {slice_length:.4f}")
+        
+        slice_scaled = (zeroed - zeroed_samples_translation) / slice_length
+        
+        return slice_scaled, slice_length, maxes, filter_height
+        
+    def interpolate_triangles(self, slice_scaled: np.ndarray) -> np.ndarray:
+        """
+        Interpolate triangles for smoother surface.
+        
+        Args:
+            slice_scaled: Scaled vertex data
+            
+        Returns:
+            Scaled vertices with interpolated points
+        """
+        if not self.config.interpolate_triangles:
+            logger.info("Skipping triangle interpolation")
+            return slice_scaled
+            
+        logger.info("Interpolating triangles...")
+        new_points = []
+        
+        with Progress(
+            SpinnerColumn(),
+            TextColumn("[progress.description]{task.description}"),
+            transient=True,
+        ) as progress:
+            task = progress.add_task(
+                f"Processing {len(self.indices)} triangles...",
+                total=len(self.indices)
+            )
+            
+            for triangle in self.indices:
+                xs = []
+                ys = []
+                zs = []
+                for i in triangle:
+                    xs.append(slice_scaled[i][0])
+                    ys.append(slice_scaled[i][1])
+                    zs.append(slice_scaled[i][2])
+                mean_height = sum(zs) / 3
+                
+                for x in range(int(min(xs)), int(max(xs))):
+                    for y in range(int(min(ys)), int(max(ys))):
+                        denominator = ((ys[1] - ys[2]) * (xs[0] - xs[2]) +
+                                     (xs[2] - xs[1]) * (ys[0] - ys[2]))
+                        if denominator != 0:
+                            a = ((ys[1] - ys[2]) * (x - xs[2]) +
+                                (xs[2] - xs[1]) * (y - ys[2])) / denominator
+                            b = ((ys[2] - ys[0]) * (x - xs[2]) +
+                                (xs[0] - xs[2]) * (y - ys[2])) / denominator
+                            c = 1 - a - b
+                            if a >= 0 and b >= 0 and c >= 0:
+                                # Calculate height (using mean for now)
+                                z = mean_height
+                                new_points.append([x, y, z])
+                
+                progress.update(task, advance=1)
+        
+        logger.info(f"Added {len(new_points)} interpolated points")
+        return np.concatenate((slice_scaled, new_points), axis=0)
+        
+    def build_grids(self, slice_scaled: np.ndarray, slice_length: float, 
+                   filter_height: float) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """
+        Build height grids for mould generation.
+        
+        Args:
+            slice_scaled: Scaled vertex data
+            slice_length: Length of each slice
+            filter_height: Height filter threshold
+            
+        Returns:
+            Tuple of (grid, outer_grid, sizes_mm)
+        """
+        logger.info("Building height grids...")
+        
+        # Filter by height again
+        idx2 = np.where(slice_scaled[:, 2] > (filter_height / slice_length))
+        slice_scaled = slice_scaled[idx2]
+        slice_scaled = slice_scaled.astype(int)
+        
+        # Add wall translation
+        wall_translation = [
+            self.config.silicone_thickness_mm * self.config.slices_per_mm,
+            self.config.silicone_thickness_mm * self.config.slices_per_mm,
+            0
+        ]
+        
+        maxes = slice_scaled.max(axis=0)
+        slice_scaled = slice_scaled + wall_translation
+        
+        sizes_mm = maxes + (2 * self.config.silicone_thickness_mm)
+        logger.debug(f"Grid sizes (mm): {sizes_mm}")
+        
+        grid = np.zeros((
+            int(sizes_mm[0]) * self.config.slices_per_mm,
+            int(sizes_mm[1]) * self.config.slices_per_mm
+        ))
+        outer_grid = np.zeros((
+            int(sizes_mm[0]) * self.config.slices_per_mm,
+            int(sizes_mm[1]) * self.config.slices_per_mm
+        ))
+        
+        logger.info("Filling grids...")
+        slices = self.config.slices
+        silicone_thickness = self.config.silicone_thickness_mm * self.config.slices_per_mm
+        
+        for point in slice_scaled:
+            x = int(point[0])
+            y = int(point[1])
+            
+            if 0 <= x < slices and 0 <= y < slices and grid[x][y] < point[2]:
+                grid[x][y] = point[2]
+                
+            for x1 in range(x - silicone_thickness, x + silicone_thickness):
+                for y1 in range(y - silicone_thickness, y + silicone_thickness):
+                    if 0 <= x1 < slices and 0 <= y1 < slices and outer_grid[x1][y1] < point[2]:
+                        outer_grid[x1][y1] = point[2]
+        
+        logger.info("Grids built successfully")
+        return grid, outer_grid, sizes_mm
+        
+    def generate_cathedral(self, grid: np.ndarray, sizes_mm: np.ndarray):
+        """
+        Generate the cathedral (positive) model.
+        
+        Args:
+            grid: Height grid data
+            sizes_mm: Dimensions in millimeters
+            
+        Returns:
+            OpenSCAD object for the cathedral
+        """
+        logger.info("Generating cathedral model...")
+        shape = grid / self.config.slices_per_mm
+        
+        tolerance_box = cube([
+            sizes_mm[1] - (2 * self.config.tolerance_mm),
+            sizes_mm[0] - (2 * self.config.tolerance_mm),
+            sizes_mm[2]
+        ]).back((sizes_mm[0] - (2 * self.config.tolerance_mm)) / 2
+               ).left((sizes_mm[1] - (2 * self.config.tolerance_mm)) / 2)
+        
+        cathedral = heightfield(
+            size=[sizes_mm[1], sizes_mm[0]],
+            bottom=-1,
+            data=shape
+        ) & tolerance_box
+        
+        logger.info("Cathedral model generated")
+        return cathedral
+        
+    def generate_silicone_negative(self, outer_grid: np.ndarray, sizes_mm: np.ndarray):
+        """
+        Generate the silicone negative mould.
+        
+        Args:
+            outer_grid: Outer height grid data
+            sizes_mm: Dimensions in millimeters
+            
+        Returns:
+            OpenSCAD object for the silicone negative
+        """
+        logger.info("Generating silicone negative...")
+        
+        inner_box = cube([
+            sizes_mm[1], sizes_mm[0], sizes_mm[2]
+        ]).back(sizes_mm[0] / 2).left(sizes_mm[1] / 2)
+        
+        outer_fat = debug()(heightfield(
+            size=[sizes_mm[1], sizes_mm[0]],
+            bottom=-1,
+            data=((outer_grid + self.config.silicone_thickness_mm) / self.config.slices_per_mm)
+        ).rotateY(180))
+        
+        silicone_negative = inner_box - outer_fat.up(sizes_mm[2] + 1)
+        
+        # Add cross supports
+        cross_support = cube([
+            self.config.minimum_spine_mm,
+            sizes_mm[0] - self.config.minimum_spine_mm,
+            sizes_mm[2] + self.config.minimum_spine_mm
+        ]).back((sizes_mm[0] - self.config.minimum_spine_mm) / 2
+               ).down(self.config.minimum_spine_mm / 2)
+        
+        silicone_negative = silicone_negative - cross_support
+        silicone_negative = silicone_negative - cross_support.left(
+            (sizes_mm[1] + self.config.minimum_spine_mm) / 2
+        )
+        silicone_negative = silicone_negative - cross_support.right(
+            (sizes_mm[1] - self.config.minimum_spine_mm) / 2
+        )
+        
+        # Apply tolerance box
+        tolerance_box = cube([
+            sizes_mm[1] - (2 * self.config.tolerance_mm),
+            sizes_mm[0] - (2 * self.config.tolerance_mm),
+            sizes_mm[2]
+        ]).back((sizes_mm[0] - (2 * self.config.tolerance_mm)) / 2
+               ).left((sizes_mm[1] - (2 * self.config.tolerance_mm)) / 2)
+        
+        silicone_negative = silicone_negative & tolerance_box
+        
+        logger.info("Silicone negative generated")
+        return silicone_negative
+        
+    def generate_cathedral_box(self, sizes_mm: np.ndarray):
+        """
+        Generate the cathedral box (container).
+        
+        Args:
+            sizes_mm: Dimensions in millimeters
+            
+        Returns:
+            OpenSCAD object for the cathedral box
+        """
+        logger.info("Generating cathedral box...")
+        
+        inner_box = cube([
+            sizes_mm[1], sizes_mm[0], sizes_mm[2]
+        ]).back(sizes_mm[0] / 2).left(sizes_mm[1] / 2)
+        
+        outer_box = cube([
+            sizes_mm[1] + self.config.wall_thickness_mm,
+            sizes_mm[0] + self.config.wall_thickness_mm,
+            sizes_mm[2]
+        ]).back((sizes_mm[0] + self.config.wall_thickness_mm) / 2
+               ).left((sizes_mm[1] + self.config.wall_thickness_mm) / 2)
+        
+        cathedral_box = outer_box - inner_box.up(self.config.wall_thickness_mm)
+        
+        logger.info("Cathedral box generated")
+        return cathedral_box
+        
+    def generate(self, input_path: Path, output_dir: Path) -> None:
+        """
+        Generate all mould components.
+        
+        Args:
+            input_path: Path to input STL file
+            output_dir: Directory for output files
+        """
+        # Load STL
+        self.load_stl(input_path)
+        
+        # Process vertices
+        slice_scaled, slice_length, maxes, filter_height = self.process_vertices()
+        
+        # Interpolate triangles if needed
+        slice_scaled = self.interpolate_triangles(slice_scaled)
+        
+        # Build grids
+        grid, outer_grid, sizes_mm = self.build_grids(slice_scaled, slice_length, filter_height)
+        
+        # Generate models
+        cathedral = self.generate_cathedral(grid, sizes_mm)
+        silicone_negative = self.generate_silicone_negative(outer_grid, sizes_mm)
+        cathedral_box = self.generate_cathedral_box(sizes_mm)
+        
+        # Save outputs
+        output_dir.mkdir(parents=True, exist_ok=True)
+        
+        logger.info(f"Saving files to {output_dir}")
+        
+        cathedral.save_as_scad(str(output_dir / "cathedral.scad"))
+        cathedral.save_as_stl(str(output_dir / "cathedral.stl"))
+        logger.success("Saved cathedral.scad and cathedral.stl")
+        
+        silicone_negative.save_as_scad(str(output_dir / "silicone_negative.scad"))
+        silicone_negative.save_as_stl(str(output_dir / "silicone_negative.stl"))
+        logger.success("Saved silicone_negative.scad and silicone_negative.stl")
+        
+        cathedral_box.save_as_scad(str(output_dir / "cathedral_box.scad"))
+        cathedral_box.save_as_stl(str(output_dir / "cathedral_box.stl"))
+        logger.success("Saved cathedral_box.scad and cathedral_box.stl")
+        
+        logger.success("✨ Mould generation complete!")

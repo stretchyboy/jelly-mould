@@ -1,0 +1,52 @@
+[project]
+name = "jelly-mould"
+version = "0.0.1"
+authors = [
+  { name="Martyn Eggleton", email="martyn.eggleton@gmail.com" },
+]
+description = "Generate 3D printable jelly moulds from STL files"
+readme = "README.md"
+requires-python = ">=3.9"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.9",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Operating System :: OS Independent",
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Manufacturing",
+    "Topic :: Multimedia :: Graphics :: 3D Modeling",
+]
+license = "MIT"
+license-files = ["LICEN[CS]E*"]
+
+dependencies = [
+    "numpy>=1.24.0",
+    "matplotlib>=3.7.0",
+    "stl-reader>=0.1.0",
+    "solidpython2>=2.1.0",
+    "typer>=0.9.0",
+    "rich>=13.0.0",
+    "loguru>=0.7.0",
+    "tomli>=2.0.0; python_version<'3.11'"
+]
+
+[project.urls]
+Homepage = "https://github.com/stretchyboy/jelly-mould"
+Issues = "https://github.com/stretchyboy/jelly-mould/issues"
+Repository = "https://github.com/stretchyboy/jelly-mould"
+
+[project.scripts]
+jelly-mould = "jelly_mould.cli:app"
+
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["jelly_mould*"]

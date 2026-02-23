@@ -172,3 +172,12 @@ cython_debug/
 
 # PyPI configuration file
 .pypirc
+
+
+archive/
+
+output/
+
+*.stl
+
+config.toml

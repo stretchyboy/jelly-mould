@@ -1,2 +1,174 @@
-# jelly-mould
-Code to create 3D printed Jelly Moulds from 3D source files. The first aim is to make a Ripon Cathedral Jelly
+# Jelly Mould Generator
+
+Generate 3D printable jelly moulds from STL files using Python.
+
+## Features
+
+- 🎨 Convert any STL model into a jelly mould
+- ⚙️ Configurable parameters via TOML config files
+- 🖥️ Modern CLI using Typer with Rich output
+- 📊 Progress tracking and detailed logging with Loguru
+- 📦 Generates three components: positive model, silicone negative, and container box
+
+## Installation
+
+### From source
+
+```bash
+cd jelly-mould
+
+# Create and activate a virtual environment (recommended)
+python3 -m venv .venv
+source .venv/bin/activate  # On Windows: .venv\Scripts\activate
+
+# Install the package in development mode
+pip install -e .
+```
+
+## Usage
+
+### Basic usage
+
+```bash
+# Generate mould from an STL file
+jelly-mould generate input/model.stl
+
+# Or run as a module
+python -m jelly_mould generate input/model.stl
+```
+
+### With custom output directory
+
+```bash
+jelly-mould generate input/model.stl --output output/my-mould
+```
+
+### Using a config file
+
+```bash
+# First, create a default config file
+jelly-mould init-config
+
+# Edit config.toml to your preferences
+# Then use it
+jelly-mould generate input/model.stl --config config.toml
+```
+
+### Command-line overrides
+
+```bash
+jelly-mould generate input/model.stl \
+    --size 150 \
+    --silicone-thickness 6 \
+    --wall-thickness 3 \
+    --no-interpolate \
+    --verbose
+```
+
+### Available commands
+
+```bash
+# Generate moulds
+jelly-mould generate INPUT_FILE [OPTIONS]
+
+# Create default config file
+jelly-mould init-config [OPTIONS]
+
+# Show version
+jelly-mould --version
+
+# Get help
+jelly-mould --help
+jelly-mould generate --help
+```
+
+## Configuration
+
+The configuration file (`config.toml`) allows you to set default parameters:
+
+```toml
+[mould]
+output_size_mm = 125
+slices_per_mm = 1
+silicone_thickness_mm = 5
+wall_thickness_mm = 2
+sample_height_ratio = 0.2
+interpolate_triangles = true
+minimum_spine_mm = 20
+tolerance_mm = 0.2
+
+[paths]
+input_file = "input/model.stl"
+output_dir = "output"
+```
+
+### Parameters
+
+- **output_size_mm**: Target output size in millimeters
+- **slices_per_mm**: Resolution (slices per millimeter)
+- **silicone_thickness_mm**: Thickness of silicone around the mould
+- **wall_thickness_mm**: Thickness of the container walls
+- **sample_height_ratio**: Portion of the model to use (0.0-1.0)
+- **interpolate_triangles**: Whether to interpolate for smoother surfaces
+- **minimum_spine_mm**: Minimum thickness for support structures
+- **tolerance_mm**: Tolerance for fitting parts together
+
+## Output Files
+
+The generator creates six files in the output directory:
+
+- `cathedral.scad` / `cathedral.stl` - The positive model
+- `silicone_negative.scad` / `silicone_negative.stl` - The mould cavity
+- `cathedral_box.scad` / `cathedral_box.stl` - The container/frame
+
+## Development
+
+### Project structure
+
+```
+jelly-mould/
+├── src/
+│   └── jelly_mould/
+│       ├── __init__.py
+│       ├── __main__.py
+│       ├── cli.py          # Typer CLI interface
+│       ├── config.py       # Configuration management
+│       └── generator.py    # Core mould generation logic
+├── config.toml             # Default configuration
+├── pyproject.toml          # Package metadata
+└── README.md
+```
+
+### Running tests
+
+```bash
+# Install development dependencies
+pip install -e ".[dev]"
+
+# Run tests
+pytest tests/
+```
+
+## Requirements
+
+- Python >=3.9
+- numpy
+- matplotlib
+- stl-reader
+- solidpython2
+- typer
+- rich
+- loguru
+- tomli (Python <3.11)
+
+## License
+
+MIT License - see LICENSE file for details.
+
+## Author
+
+Martyn Eggleton <martyn.eggleton@gmail.com>
+
+## Contributing
+
+Contributions welcome! Please feel free to submit a Pull Request.
