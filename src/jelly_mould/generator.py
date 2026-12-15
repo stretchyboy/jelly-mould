@@ -274,9 +274,26 @@ class MouldGenerator:
                ).left((sizes_mm[1] - (2 * self.config.tolerance_mm)) / 2)
         
         silicone_negative = silicone_negative & tolerance_box
-        
+
+        # Split parallel to the longer horizontal edge, retaining both cut faces.
+        split_axis = 1 if sizes_mm[1] >= sizes_mm[0] else 0
+        half_size = [sizes_mm[1], sizes_mm[0], sizes_mm[2]]
+        half_size[split_axis] /= 2
+        half_box = cube(half_size).back(half_size[1] / 2).left(half_size[0] / 2)
+        cut_offset = [0.0, 0.0, 0.0]
+        cut_offset[split_axis] = half_size[split_axis] / 2
+        gap_offset = [0.0, 0.0, 0.0]
+        gap_offset[split_axis] = 1
+
+        negative_half = (
+            silicone_negative - half_box.translate(cut_offset)
+        ).translate([-value for value in gap_offset])
+        positive_half = (
+            silicone_negative - half_box.translate([-value for value in cut_offset])
+        ).translate(gap_offset)
+
         logger.info("Silicone negative generated")
-        return silicone_negative
+        return negative_half + positive_half
         
     def generate_cathedral_box(self, sizes_mm: np.ndarray):
         """
@@ -301,6 +318,14 @@ class MouldGenerator:
         ]).back((sizes_mm[0] + self.config.wall_thickness_mm) / 2
                ).left((sizes_mm[1] + self.config.wall_thickness_mm) / 2)
         
+        # Cutout in bottom of box so you can push the cathedral out easily
+        cutout = cube([
+            sizes_mm[1]*0.8,
+            sizes_mm[0]*0.8,
+            self.config.wall_thickness_mm
+        ]).back(sizes_mm[0]*0.8 / 2).left(sizes_mm[1]*0.8 / 2)
+        outer_box = outer_box - cutout
+
         cathedral_box = outer_box - inner_box.up(self.config.wall_thickness_mm)
         
         logger.info("Cathedral box generated")

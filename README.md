@@ -49,10 +49,16 @@ jelly-mould generate input/model.stl --output output/my-mould
 # First, create a default config file
 jelly-mould init-config
 
-# Edit config.toml to your preferences
-# Then use it
-jelly-mould generate input/model.stl --config config.toml
+# Edit config.toml, including paths.input_file
+# config.toml in the current directory is loaded automatically
+jelly-mould generate
+
+# Or select a different config file
+jelly-mould generate --config path/to/config.toml
 ```
+
+Paths in the config are relative to the current working directory. An input
+argument or `--output` overrides the corresponding configured path.
 
 ### Command-line overrides
 
@@ -69,7 +75,7 @@ jelly-mould generate input/model.stl \
 
 ```bash
 # Generate moulds
-jelly-mould generate INPUT_FILE [OPTIONS]
+jelly-mould generate [INPUT_FILE] [OPTIONS]
 
 # Create default config file
 jelly-mould init-config [OPTIONS]
@@ -118,7 +124,9 @@ output_dir = "output"
 The generator creates six files in the output directory:
 
 - `cathedral.scad` / `cathedral.stl` - The positive model
-- `silicone_negative.scad` / `silicone_negative.stl` - The mould cavity
+- `silicone_negative.scad` / `silicone_negative.stl` - The mould cavity, split
+  parallel to its longest horizontal edge with a 2 mm gap for printing. Move
+  the halves back together to fit the box.
 - `cathedral_box.scad` / `cathedral_box.stl` - The container/frame
 
 ## Development

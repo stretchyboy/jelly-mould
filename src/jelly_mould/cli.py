@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Optional
 import sys
 
+import click
 import typer
 from rich.console import Console
 from rich.panel import Panel
@@ -42,17 +43,17 @@ def setup_logging(verbose: bool = False) -> None:
 
 @app.command()
 def generate(
-    input_file: Path = typer.Argument(
-        ...,
-        help="Path to input STL file",
+    input_file: Optional[Path] = typer.Argument(
+        None,
+        help="Path to input STL file (overrides the config file)",
         exists=True,
         dir_okay=False,
         readable=True,
     ),
-    output_dir: Path = typer.Option(
-        "output",
+    output_dir: Optional[Path] = typer.Option(
+        None,
         "--output", "-o",
-        help="Output directory for generated files",
+        help="Output directory for generated files (overrides the config file)",
     ),
     config_file: Optional[Path] = typer.Option(
         None,
@@ -105,6 +106,21 @@ def generate(
     try:
         # Load configuration
         config = load_config(config_file)
+
+        if input_file is None:
+            if not config.input_file:
+                raise typer.BadParameter(
+                    "Provide an input file as an argument or set paths.input_file in the config.",
+                    param_hint="INPUT_FILE",
+                )
+            try:
+                input_file = click.Path(
+                    exists=True, dir_okay=False, readable=True, path_type=Path
+                ).convert(config.input_file, None, None)
+            except click.BadParameter as e:
+                raise typer.BadParameter(str(e), param_hint="INPUT_FILE") from e
+        if output_dir is None:
+            output_dir = Path(config.output_dir)
         
         # Apply command-line overrides
         if output_size is not None:
@@ -148,6 +164,8 @@ def generate(
             f"\n[bold green]✨ Success![/bold green] Generated files in [cyan]{output_dir}[/cyan]"
         )
         
+    except typer.BadParameter:
+        raise
     except Exception as e:
         logger.exception(f"Error during generation: {e}")
         console.print(f"[bold red]Error:[/bold red] {e}", style="red")
