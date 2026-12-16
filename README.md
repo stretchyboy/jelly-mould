@@ -110,7 +110,8 @@ output_dir = "output"
 
 ### Parameters
 
-- **output_size_mm**: Target output size in millimeters
+- **output_size_mm**: Target size of the model's longest dimension in millimeters,
+  before adding silicone and container walls (subject to grid resolution)
 - **slices_per_mm**: Resolution (slices per millimeter)
 - **silicone_thickness_mm**: Thickness of silicone around the mould
 - **wall_thickness_mm**: Thickness of the container walls
@@ -118,6 +119,11 @@ output_dir = "output"
 - **interpolate_triangles**: Whether to interpolate for smoother surfaces
 - **minimum_spine_mm**: Minimum thickness for support structures
 - **tolerance_mm**: Tolerance for fitting parts together
+
+Silicone, wall and spine thicknesses are fixed in millimeters; they do not
+shrink with the model. The printed negative also includes a 2 mm gap between
+its halves. Fractional silicone margins are rounded up to the nearest grid
+spacing.
 
 ## Output Files
 

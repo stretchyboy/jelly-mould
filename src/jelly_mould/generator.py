@@ -131,6 +131,8 @@ class MouldGenerator:
                 progress.update(task, advance=1)
         
         logger.info(f"Added {len(new_points)} interpolated points")
+        if not new_points:
+            return slice_scaled
         return np.concatenate((slice_scaled, new_points), axis=0)
         
     def build_grids(self, slice_scaled: np.ndarray, slice_length: float, 
@@ -153,43 +155,35 @@ class MouldGenerator:
         slice_scaled = slice_scaled[idx2]
         slice_scaled = slice_scaled.astype(int)
         
-        # Add wall translation
-        wall_translation = [
-            self.config.silicone_thickness_mm * self.config.slices_per_mm,
-            self.config.silicone_thickness_mm * self.config.slices_per_mm,
-            0
-        ]
-        
+        resolution = self.config.slices_per_mm
+        silicone_thickness = int(np.ceil(self.config.silicone_thickness_mm * resolution))
         maxes = slice_scaled.max(axis=0)
-        slice_scaled = slice_scaled + wall_translation
-        
-        sizes_mm = maxes + (2 * self.config.silicone_thickness_mm)
+        slice_scaled = slice_scaled + [silicone_thickness, silicone_thickness, 0]
+
+        grid_shape = (
+            int(maxes[0]) + 2 * silicone_thickness + 1,
+            int(maxes[1]) + 2 * silicone_thickness + 1,
+        )
+        sizes_mm = np.array([
+            (grid_shape[0] - 1) / resolution,
+            (grid_shape[1] - 1) / resolution,
+            maxes[2] / resolution + 2 * self.config.silicone_thickness_mm,
+        ])
         logger.debug(f"Grid sizes (mm): {sizes_mm}")
         
-        grid = np.zeros((
-            int(sizes_mm[0]) * self.config.slices_per_mm,
-            int(sizes_mm[1]) * self.config.slices_per_mm
-        ))
-        outer_grid = np.zeros((
-            int(sizes_mm[0]) * self.config.slices_per_mm,
-            int(sizes_mm[1]) * self.config.slices_per_mm
-        ))
+        grid = np.zeros(grid_shape)
+        outer_grid = np.zeros(grid_shape)
         
         logger.info("Filling grids...")
-        slices = self.config.slices
-        silicone_thickness = self.config.silicone_thickness_mm * self.config.slices_per_mm
-        
-        for point in slice_scaled:
-            x = int(point[0])
-            y = int(point[1])
-            
-            if 0 <= x < slices and 0 <= y < slices and grid[x][y] < point[2]:
-                grid[x][y] = point[2]
-                
-            for x1 in range(x - silicone_thickness, x + silicone_thickness):
-                for y1 in range(y - silicone_thickness, y + silicone_thickness):
-                    if 0 <= x1 < slices and 0 <= y1 < slices and outer_grid[x1][y1] < point[2]:
-                        outer_grid[x1][y1] = point[2]
+        # Include points just outside the grid if their silicone margin reaches it.
+        for x, y, z in slice_scaled:
+            if 0 <= x < grid_shape[0] and 0 <= y < grid_shape[1]:
+                grid[x, y] = max(grid[x, y], z)
+            x_start, x_end = max(0, x - silicone_thickness), min(grid_shape[0], x + silicone_thickness + 1)
+            y_start, y_end = max(0, y - silicone_thickness), min(grid_shape[1], y + silicone_thickness + 1)
+            if x_start < x_end and y_start < y_end:
+                region = outer_grid[x_start:x_end, y_start:y_end]
+                np.maximum(region, z, out=region)
         
         logger.info("Grids built successfully")
         return grid, outer_grid, sizes_mm
@@ -244,7 +238,7 @@ class MouldGenerator:
         outer_fat = debug()(heightfield(
             size=[sizes_mm[1], sizes_mm[0]],
             bottom=-1,
-            data=((outer_grid + self.config.silicone_thickness_mm) / self.config.slices_per_mm)
+            data=(outer_grid / self.config.slices_per_mm + self.config.silicone_thickness_mm)
         ).rotateY(180))
         
         silicone_negative = inner_box - outer_fat.up(sizes_mm[2] + 1)
