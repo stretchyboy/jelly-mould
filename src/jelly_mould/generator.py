@@ -201,6 +201,7 @@ class MouldGenerator:
         """
         logger.info("Generating cathedral model...")
         shape = grid / self.config.slices_per_mm
+        floor_thickness_mm = 1
         
         tolerance_box = cube([
             sizes_mm[1] - (2 * self.config.tolerance_mm),
@@ -209,11 +210,18 @@ class MouldGenerator:
         ]).back((sizes_mm[0] - (2 * self.config.tolerance_mm)) / 2
                ).left((sizes_mm[1] - (2 * self.config.tolerance_mm)) / 2)
         
-        cathedral = heightfield(
+        cathedral = (heightfield(
             size=[sizes_mm[1], sizes_mm[0]],
-            bottom=-1,
+            bottom=-floor_thickness_mm,
             data=shape
-        ) & tolerance_box
+        ) & tolerance_box).up(floor_thickness_mm)
+        floor = cube([
+            sizes_mm[1] - (2 * self.config.tolerance_mm),
+            sizes_mm[0] - (2 * self.config.tolerance_mm),
+            floor_thickness_mm
+        ]).back((sizes_mm[0] - (2 * self.config.tolerance_mm)) / 2
+               ).left((sizes_mm[1] - (2 * self.config.tolerance_mm)) / 2)
+        cathedral = floor + cathedral
         
         logger.info("Cathedral model generated")
         return cathedral

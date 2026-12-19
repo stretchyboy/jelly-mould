@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 import numpy as np
 import stl_reader
+from solid2.extensions.bosl2 import cube
 
 from jelly_mould.config import MouldConfig
 from jelly_mould.generator import MouldGenerator
@@ -52,6 +53,62 @@ class GridSizingTests(unittest.TestCase):
         )
         self.assertEqual(grid.shape, (31, 21))
         np.testing.assert_allclose(sizes, [15, 10, 6.5])
+
+
+@unittest.skipUnless(shutil.which("openscad"), "OpenSCAD is required")
+class CathedralFloorTests(unittest.TestCase):
+    @patch("jelly_mould.generator.logger")
+    def test_floor_is_solid_attached_and_fits_inside_box(self, _logger):
+        config = MouldConfig(wall_thickness_mm=2, tolerance_mm=0.2)
+        generator = MouldGenerator(config)
+        sizes = np.array([20, 30, 20])
+        grid = np.zeros((5, 5))
+        grid[1:4, 1:4] = 8
+        cathedral = generator.generate_cathedral(grid, sizes)
+        box = generator.generate_cathedral_box(sizes)
+
+        self.assertIn("// Raft/floor: 0.5 mm thick", cathedral.as_scad())
+        width = sizes[1] - 2 * config.tolerance_mm - 1
+        depth = sizes[0] - 2 * config.tolerance_mm - 1
+        probe = cube([width, depth, 0.5]).left(width / 2).back(depth / 2)
+        sentinel = cube([1, 1, 1]).right(100)
+        collision = (cathedral.up(config.wall_thickness_mm) & box) + sentinel
+
+        with tempfile.TemporaryDirectory() as directory:
+            meshes = []
+            for name, shape in (("cathedral", cathedral), ("floor", cathedral & probe),
+                                ("collision", collision)):
+                scad = Path(directory) / f"{name}.scad"
+                stl = Path(directory) / f"{name}.stl"
+                shape.save_as_scad(str(scad))
+                subprocess.run(
+                    ["openscad", "-o", str(stl), str(scad)],
+                    check=True, capture_output=True, text=True,
+                )
+                meshes.append(stl_reader.read(str(stl)))
+
+        vertices, triangles = meshes[0]
+        neighbors = [set() for _ in vertices]
+        for a, b, c in triangles:
+            neighbors[a].update((b, c))
+            neighbors[b].update((a, c))
+            neighbors[c].update((a, b))
+        visited, pending = {0}, [0]
+        while pending:
+            for neighbor in neighbors[pending.pop()] - visited:
+                visited.add(neighbor)
+                pending.append(neighbor)
+        self.assertEqual(len(visited), len(vertices))
+        self.assertGreater(float(vertices[:, 2].max()), config.wall_thickness_mm)
+
+        floor_vertices, floor_triangles = meshes[1]
+        np.testing.assert_allclose(np.ptp(floor_vertices, axis=0), [width, depth, 0.5], atol=1e-4)
+        faces = floor_vertices[floor_triangles]
+        volume = abs(np.einsum("ij,ij->i", faces[:, 0], np.cross(faces[:, 1], faces[:, 2])).sum()) / 6
+        self.assertAlmostEqual(float(volume), width * depth * 0.5, delta=0.01)
+
+        collision_vertices, _ = meshes[2]
+        np.testing.assert_allclose(np.ptp(collision_vertices, axis=0), [1, 1, 1], atol=1e-4)
 
 
 @unittest.skipUnless(shutil.which("openscad"), "OpenSCAD is required")

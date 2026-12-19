@@ -60,6 +60,20 @@ jelly-mould generate --config path/to/config.toml
 Paths in the config are relative to the current working directory. An input
 argument or `--output` overrides the corresponding configured path.
 
+For separate models or products, keep a config for each one:
+
+```bash
+mkdir -p configs
+cp config.toml configs/ripon.toml
+# Edit the input_file, output_dir and mould settings for this model
+jelly-mould generate --config configs/ripon.toml
+```
+
+Give each model a separate output directory to avoid overwriting files. Model
+configs in `configs/` are ignored by Git, like the default `config.toml`.
+Each config uses the application's defaults for any settings it omits; it
+does not inherit settings from `config.toml`.
+
 ### Command-line overrides
 
 ```bash
@@ -129,11 +143,17 @@ spacing.
 
 The generator creates six files in the output directory:
 
-- `cathedral.scad` / `cathedral.stl` - The positive model
+- `cathedral.scad` / `cathedral.stl` - The positive model, attached to a
+  box-fitting 0.5 mm floor with `tolerance_mm` clearance on each side.
 - `silicone_negative.scad` / `silicone_negative.stl` - The mould cavity, split
   parallel to its longest horizontal edge with a 2 mm gap for printing. Move
   the halves back together to fit the box.
 - `cathedral_box.scad` / `cathedral_box.stl` - The container/frame
+
+Each SCAD file is saved beside its STL in the configured output directory.
+Generating into one directory does not update older files in other directories.
+SolidPython also leaves `*.stl.scad` intermediates; open the matching `.scad`
+and `.stl` files from the same directory.
 
 ## Development
 

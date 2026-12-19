@@ -181,3 +181,4 @@ output/
 *.stl
 
 config.toml
+configs/*.toml
