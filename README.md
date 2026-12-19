@@ -81,6 +81,8 @@ jelly-mould generate input/model.stl \
     --size 150 \
     --silicone-thickness 6 \
     --wall-thickness 3 \
+    --chocolate-thickness 2 \
+    --chocolate-density 1.3 \
     --no-interpolate \
     --verbose
 ```
@@ -102,6 +104,22 @@ jelly-mould --help
 jelly-mould generate --help
 ```
 
+### Recalculate a report
+
+```bash
+jelly-mould report --output output/my-mould --chocolate-thickness 1.5 --chocolate-density 1.3
+# Or select the output directory from a config
+jelly-mould report --config configs/ripon.toml
+```
+
+`report` uses the last generated geometry for that output directory; it does
+not regenerate geometry or apply changed geometry settings. Without `--config`,
+omitted chocolate settings use those from the last generation. With `--config`,
+they come from that config; command-line overrides take precedence. Rerun
+`generate` after changing the input or geometry settings. A report requires
+a cache created by the current generator; existing older outputs need to be
+generated again first.
+
 ## Configuration
 
 The configuration file (`config.toml`) allows you to set default parameters:
@@ -116,6 +134,8 @@ sample_height_ratio = 0.2
 interpolate_triangles = true
 minimum_spine_mm = 20
 tolerance_mm = 0.2
+chocolate_thickness_mm = 2
+chocolate_density_g_per_ml = 1.3
 
 [paths]
 input_file = "input/model.stl"
@@ -133,6 +153,10 @@ output_dir = "output"
 - **interpolate_triangles**: Whether to interpolate for smoother surfaces
 - **minimum_spine_mm**: Minimum thickness for support structures
 - **tolerance_mm**: Tolerance for fitting parts together
+- **chocolate_thickness_mm**: Thickness used for the chocolate volume estimate
+  (default 2 mm, must be non-negative)
+- **chocolate_density_g_per_ml**: Assumed solid chocolate density used for the
+  weight estimate (default 1.3 g/ml, must be positive)
 
 Silicone, wall and spine thicknesses are fixed in millimeters; they do not
 shrink with the model. The printed negative also includes a 2 mm gap between
@@ -141,19 +165,40 @@ spacing.
 
 ## Output Files
 
-The generator creates six files in the output directory:
+The generator creates these files in the output directory:
 
-- `cathedral.scad` / `cathedral.stl` - The positive model, attached to a
-  box-fitting 0.5 mm floor with `tolerance_mm` clearance on each side.
-- `silicone_negative.scad` / `silicone_negative.stl` - The mould cavity, split
+- `cathedral.stl` - The positive model, attached to a
+  box-fitting 1 mm floor with `tolerance_mm` clearance on each side.
+- `silicone_negative.stl` - The mould cavity, split
   parallel to its longest horizontal edge with a 2 mm gap for printing. Move
   the halves back together to fit the box.
-- `cathedral_box.scad` / `cathedral_box.stl` - The container/frame
+- `cathedral_box.stl` - The container/frame
+- `volumes.txt` - Volume and chocolate estimates, also shown during generation
 
-Each SCAD file is saved beside its STL in the configured output directory.
-Generating into one directory does not update older files in other directories.
-SolidPython also leaves `*.stl.scad` intermediates; open the matching `.scad`
-and `.stl` files from the same directory.
+The report measures the rendered meshes in cubic millimetres and millilitres
+(1 ml = 1,000 mm³). Cathedral volume excludes the floor. Silicone is the
+unshrunk outer negative box volume minus the assembled negative and the
+floor-free cathedral volumes; the 2 mm print gap does not add volume. This
+subtraction assumes the cathedral and negative do not overlap and both fit
+inside the box: check the assembly before using it as a pour quantity.
+Chocolate is estimated as the floor-free cathedral's exposed surface area
+multiplied by the requested thickness. It excludes the floor and the
+cathedral's bottom face. It is not
+an exact offset shell, particularly at corners and narrow details. The estimated
+weight is the chocolate volume in ml multiplied by density in g/ml. The default
+1.3 g/ml is a rule of thumb for solid chocolate, not a measurement of a
+specific 35% milk chocolate; recipes, temperature and trapped air affect it.
+The estimated weight is chocolate in the finished coating, not the amount
+needed for melting, pouring and losses.
+
+The hidden `.cache/` inside each output directory contains the SCAD files,
+printable meshes and floor-free/unsplit measurement meshes. A cache entry is
+keyed by input contents, effective geometry settings, generator source and
+version, geometry dependency versions and OpenSCAD version. Repeated
+generation reuses verified cached meshes; changing only chocolate settings
+does not rerender. Deleting the cache means the next generation must render
+again, and `report` needs a new generation first. Existing older files in the
+output directory are not deleted or moved automatically.
 
 ## Development
 

@@ -1,6 +1,10 @@
 """Core mould generation logic."""
 
 from pathlib import Path
+import json
+import math
+import shutil
+import tempfile
 from typing import Tuple
 import numpy as np
 import stl_reader
@@ -10,6 +14,11 @@ from loguru import logger
 from rich.progress import Progress, SpinnerColumn, TextColumn
 
 from jelly_mould.config import MouldConfig
+from jelly_mould.cache import PRINT_FILES, file_hash, geometry_key, read_manifest, write_manifest
+from jelly_mould.volumes import calculate_volumes
+
+
+FLOOR_THICKNESS_MM = 1
 
 
 class MouldGenerator:
@@ -200,31 +209,32 @@ class MouldGenerator:
             OpenSCAD object for the cathedral
         """
         logger.info("Generating cathedral model...")
-        shape = grid / self.config.slices_per_mm
-        floor_thickness_mm = 1
-        
-        tolerance_box = cube([
-            sizes_mm[1] - (2 * self.config.tolerance_mm),
-            sizes_mm[0] - (2 * self.config.tolerance_mm),
-            sizes_mm[2]
-        ]).back((sizes_mm[0] - (2 * self.config.tolerance_mm)) / 2
-               ).left((sizes_mm[1] - (2 * self.config.tolerance_mm)) / 2)
-        
-        cathedral = (heightfield(
-            size=[sizes_mm[1], sizes_mm[0]],
-            bottom=-floor_thickness_mm,
-            data=shape
-        ) & tolerance_box).up(floor_thickness_mm)
+        floor_thickness_mm = FLOOR_THICKNESS_MM
+
         floor = cube([
             sizes_mm[1] - (2 * self.config.tolerance_mm),
             sizes_mm[0] - (2 * self.config.tolerance_mm),
             floor_thickness_mm
         ]).back((sizes_mm[0] - (2 * self.config.tolerance_mm)) / 2
                ).left((sizes_mm[1] - (2 * self.config.tolerance_mm)) / 2)
-        cathedral = floor + cathedral
+        cathedral = floor + self.generate_cathedral_without_floor(grid, sizes_mm)
         
         logger.info("Cathedral model generated")
         return cathedral
+
+    def generate_cathedral_without_floor(self, grid: np.ndarray, sizes_mm: np.ndarray):
+        """Generate the cathedral above its floor, in its printed position."""
+        tolerance_box = cube([
+            sizes_mm[1] - (2 * self.config.tolerance_mm),
+            sizes_mm[0] - (2 * self.config.tolerance_mm),
+            sizes_mm[2]
+        ]).back((sizes_mm[0] - (2 * self.config.tolerance_mm)) / 2
+               ).left((sizes_mm[1] - (2 * self.config.tolerance_mm)) / 2)
+        return (heightfield(
+            size=[sizes_mm[1], sizes_mm[0]],
+            bottom=-FLOOR_THICKNESS_MM,
+            data=grid / self.config.slices_per_mm
+        ) & tolerance_box).up(FLOOR_THICKNESS_MM)
         
     def generate_silicone_negative(self, outer_grid: np.ndarray, sizes_mm: np.ndarray):
         """
@@ -238,7 +248,30 @@ class MouldGenerator:
             OpenSCAD object for the silicone negative
         """
         logger.info("Generating silicone negative...")
-        
+        silicone_negative = self.generate_assembled_negative(outer_grid, sizes_mm)
+
+        # Split parallel to the longer horizontal edge, retaining both cut faces.
+        split_axis = 1 if sizes_mm[1] >= sizes_mm[0] else 0
+        half_size = [sizes_mm[1], sizes_mm[0], sizes_mm[2]]
+        half_size[split_axis] /= 2
+        half_box = cube(half_size).back(half_size[1] / 2).left(half_size[0] / 2)
+        cut_offset = [0.0, 0.0, 0.0]
+        cut_offset[split_axis] = half_size[split_axis] / 2
+        gap_offset = [0.0, 0.0, 0.0]
+        gap_offset[split_axis] = 1
+
+        negative_half = (
+            silicone_negative - half_box.translate(cut_offset)
+        ).translate([-value for value in gap_offset])
+        positive_half = (
+            silicone_negative - half_box.translate([-value for value in cut_offset])
+        ).translate(gap_offset)
+
+        logger.info("Silicone negative generated")
+        return negative_half + positive_half
+
+    def generate_assembled_negative(self, outer_grid: np.ndarray, sizes_mm: np.ndarray):
+        """Generate the negative before splitting it for printing."""
         inner_box = cube([
             sizes_mm[1], sizes_mm[0], sizes_mm[2]
         ]).back(sizes_mm[0] / 2).left(sizes_mm[1] / 2)
@@ -275,27 +308,7 @@ class MouldGenerator:
         ]).back((sizes_mm[0] - (2 * self.config.tolerance_mm)) / 2
                ).left((sizes_mm[1] - (2 * self.config.tolerance_mm)) / 2)
         
-        silicone_negative = silicone_negative & tolerance_box
-
-        # Split parallel to the longer horizontal edge, retaining both cut faces.
-        split_axis = 1 if sizes_mm[1] >= sizes_mm[0] else 0
-        half_size = [sizes_mm[1], sizes_mm[0], sizes_mm[2]]
-        half_size[split_axis] /= 2
-        half_box = cube(half_size).back(half_size[1] / 2).left(half_size[0] / 2)
-        cut_offset = [0.0, 0.0, 0.0]
-        cut_offset[split_axis] = half_size[split_axis] / 2
-        gap_offset = [0.0, 0.0, 0.0]
-        gap_offset[split_axis] = 1
-
-        negative_half = (
-            silicone_negative - half_box.translate(cut_offset)
-        ).translate([-value for value in gap_offset])
-        positive_half = (
-            silicone_negative - half_box.translate([-value for value in cut_offset])
-        ).translate(gap_offset)
-
-        logger.info("Silicone negative generated")
-        return negative_half + positive_half
+        return silicone_negative & tolerance_box
         
     def generate_cathedral_box(self, sizes_mm: np.ndarray):
         """
@@ -341,6 +354,89 @@ class MouldGenerator:
             input_path: Path to input STL file
             output_dir: Directory for output files
         """
+        self._validate_chocolate(self.config.chocolate_thickness_mm, self.config.chocolate_density_g_per_ml)
+        key = geometry_key(input_path, self.config)
+        cache_root = output_dir / ".cache"
+        cache_root.mkdir(parents=True, exist_ok=True)
+        entry = cache_root / key
+        if entry.exists():
+            read_manifest(entry)
+            logger.info(f"Reusing cached geometry: {key}")
+        else:
+            with tempfile.TemporaryDirectory(prefix=".building-", dir=cache_root) as temporary:
+                staging = Path(temporary)
+                self._render_geometry(input_path, staging)
+                if geometry_key(input_path, self.config) != key:
+                    raise ValueError("Input or geometry environment changed during generation; retry")
+                try:
+                    staging.rename(entry)
+                except FileExistsError:
+                    read_manifest(entry)
+            logger.info(f"Cached geometry: {key}")
+
+        for name in PRINT_FILES:
+            shutil.copyfile(entry / name, output_dir / name)
+        state = {
+            "key": key,
+            "chocolate_thickness_mm": self.config.chocolate_thickness_mm,
+            "chocolate_density_g_per_ml": self.config.chocolate_density_g_per_ml,
+        }
+        self._write_state(cache_root, state)
+        self.report(output_dir)
+        logger.success("✨ Mould generation complete!")
+
+    @staticmethod
+    def _validate_chocolate(thickness: float, density: float) -> None:
+        if not math.isfinite(thickness) or thickness < 0:
+            raise ValueError("Chocolate thickness must be a finite, non-negative number")
+        if not math.isfinite(density) or density <= 0:
+            raise ValueError("Chocolate density must be a finite, positive number")
+
+    @staticmethod
+    def _write_state(cache_root: Path, state: dict) -> None:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=cache_root, delete=False) as stream:
+            temporary = Path(stream.name)
+            try:
+                json.dump(state, stream)
+            except BaseException:
+                temporary.unlink(missing_ok=True)
+                raise
+        try:
+            temporary.replace(cache_root / "current.json")
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def report(self, output_dir: Path, thickness=None, density=None) -> None:
+        """Report on the last successfully generated geometry in output_dir."""
+        cache_root = output_dir / ".cache"
+        try:
+            state = json.loads((cache_root / "current.json").read_text(encoding="utf-8"))
+            key = state["key"]
+            if not isinstance(key, str) or len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+                raise ValueError("invalid cache key")
+            thickness = state["chocolate_thickness_mm"] if thickness is None else thickness
+            density = state["chocolate_density_g_per_ml"] if density is None else density
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            raise ValueError(f"No valid cached generation in {output_dir}; run generate first: {exc}") from exc
+        self._validate_chocolate(thickness, density)
+        entry = cache_root / key
+        manifest = read_manifest(entry)
+        for name in PRINT_FILES:
+            if not (output_dir / name).is_file() or file_hash(output_dir / name) != manifest["files"][name]:
+                raise ValueError(f"Printable file {output_dir / name} is missing or differs from cached geometry; run generate again")
+        report = calculate_volumes(
+            entry / "cathedral_no_floor.stl",
+            entry / "silicone_negative_assembled.stl",
+            np.asarray(manifest["sizes_mm"]),
+            manifest["floor_thickness_mm"],
+            thickness,
+            density,
+        )
+        report_text = report.format()
+        (output_dir / "volumes.txt").write_text(report_text, encoding="utf-8")
+        logger.info("\n" + report_text)
+
+    def _render_geometry(self, input_path: Path, output_dir: Path) -> None:
         # Load STL
         self.load_stl(input_path)
         
@@ -363,16 +459,15 @@ class MouldGenerator:
         
         logger.info(f"Saving files to {output_dir}")
         
-        cathedral.save_as_scad(str(output_dir / "cathedral.scad"))
         cathedral.save_as_stl(str(output_dir / "cathedral.stl"))
-        logger.success("Saved cathedral.scad and cathedral.stl")
         
-        silicone_negative.save_as_scad(str(output_dir / "silicone_negative.scad"))
         silicone_negative.save_as_stl(str(output_dir / "silicone_negative.stl"))
-        logger.success("Saved silicone_negative.scad and silicone_negative.stl")
         
-        cathedral_box.save_as_scad(str(output_dir / "cathedral_box.scad"))
         cathedral_box.save_as_stl(str(output_dir / "cathedral_box.stl"))
-        logger.success("Saved cathedral_box.scad and cathedral_box.stl")
-        
-        logger.success("✨ Mould generation complete!")
+
+        cathedral_without_floor = self.generate_cathedral_without_floor(grid, sizes_mm)
+        assembled_negative = self.generate_assembled_negative(outer_grid, sizes_mm)
+        cathedral_without_floor.save_as_stl(str(output_dir / "cathedral_no_floor.stl"))
+        assembled_negative.save_as_stl(str(output_dir / "silicone_negative_assembled.stl"))
+
+        write_manifest(output_dir, sizes_mm, FLOOR_THICKNESS_MM)

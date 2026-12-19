@@ -2,6 +2,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import json
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +12,130 @@ from solid2.extensions.bosl2 import cube
 
 from jelly_mould.config import MouldConfig
 from jelly_mould.generator import MouldGenerator
+from jelly_mould.volumes import calculate_volumes, mesh_measurements
+
+
+@unittest.skipUnless(shutil.which("openscad"), "OpenSCAD is required")
+class VolumeTests(unittest.TestCase):
+    def render(self, shape, path):
+        scad = path.with_suffix(".scad")
+        shape.save_as_scad(str(scad))
+        subprocess.run(
+            ["openscad", "-o", str(path), str(scad)],
+            check=True, capture_output=True, text=True,
+        )
+
+    def test_floor_free_volume_surface_area_and_silicone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cathedral_path = Path(directory) / "cathedral.stl"
+            negative_path = Path(directory) / "negative.stl"
+            self.render(cube([4, 3, 4]).up(1), cathedral_path)
+            self.render(cube([2, 2, 2]), negative_path)
+            report = calculate_volumes(
+                cathedral_path, negative_path, np.array([8, 10, 6]), 1, 2, 1.25
+            )
+
+        self.assertAlmostEqual(report.cathedral_mm3, 48)
+        self.assertAlmostEqual(report.negative_mm3, 8)
+        self.assertAlmostEqual(report.outer_mm3, 480)
+        self.assertAlmostEqual(report.silicone_mm3, 424)
+        self.assertAlmostEqual(report.coating_area_mm2, 68)
+        self.assertAlmostEqual(report.chocolate_mm3, 136)
+        self.assertAlmostEqual(report.chocolate_weight_g, 0.17)
+        self.assertIn("Chocolate weight estimate (1.25 g/ml): 0.17 g", report.format())
+
+    def test_surface_excludes_bottom_face(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cube.stl"
+            self.render(cube([4, 3, 5]).up(1), path)
+            volume, area = mesh_measurements(path, 1)
+        self.assertAlmostEqual(volume, 60)
+        self.assertAlmostEqual(area, 82)
+
+    def test_invalid_chocolate_thickness_fails_before_generation(self):
+        generator = MouldGenerator(MouldConfig(chocolate_thickness_mm=float("nan")))
+        with self.assertRaisesRegex(ValueError, "Chocolate thickness"):
+            generator.generate(Path("unused.stl"), Path("unused"))
+
+    def test_invalid_chocolate_density_fails_before_generation(self):
+        for density in (0, -1, float("nan"), float("inf")):
+            with self.subTest(density=density):
+                generator = MouldGenerator(MouldConfig(chocolate_density_g_per_ml=density))
+                with self.assertRaisesRegex(ValueError, "Chocolate density"):
+                    generator.generate(Path("unused.stl"), Path("unused"))
+
+    @patch("jelly_mould.generator.logger")
+    def test_generation_exports_and_measures_unsplit_floor_free_parts(self, _logger):
+        config = MouldConfig(
+            output_size_mm=12, silicone_thickness_mm=3, minimum_spine_mm=3,
+            interpolate_triangles=False,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            input_path = root / "input.stl"
+            self.render(cube([12, 8, 6]), input_path)
+            output = root / "output"
+            MouldGenerator(config).generate(input_path, output)
+            state = json.loads((output / ".cache" / "current.json").read_text())
+            cached = output / ".cache" / state["key"]
+            cathedral, _ = mesh_measurements(cached / "cathedral_no_floor.stl", 1)
+            assembled, _ = mesh_measurements(cached / "silicone_negative_assembled.stl")
+            split, _ = mesh_measurements(output / "silicone_negative.stl")
+            report = (output / "volumes.txt").read_text()
+
+            self.assertGreater(cathedral, 0)
+            self.assertGreater(assembled, 0)
+            self.assertAlmostEqual(assembled, split, delta=0.1)
+            self.assertIn(f"Cathedral, excluding floor: {cathedral:.2f} mm³", report)
+            self.assertIn(f"Negative, assembled: {assembled:.2f} mm³", report)
+            self.assertIn("Chocolate weight estimate (1.3 g/ml):", report)
+            self.assertEqual(
+                {p.name for p in output.iterdir()},
+                {".cache", "cathedral.stl", "silicone_negative.stl", "cathedral_box.stl", "volumes.txt"},
+            )
+            (output / "cathedral.stl").unlink()
+            config.chocolate_thickness_mm = 1
+            generator = MouldGenerator(config)
+            with patch.object(generator, "_render_geometry", side_effect=AssertionError("rendered again")):
+                generator.generate(input_path, output)
+            self.assertTrue((output / "cathedral.stl").exists())
+            self.assertIn("Chocolate estimate (1 mm):", (output / "volumes.txt").read_text())
+            generator.report(output, 3, 1.2)
+            text = (output / "volumes.txt").read_text()
+            self.assertIn("Chocolate estimate (3 mm):", text)
+            self.assertIn("Chocolate weight estimate (1.2 g/ml):", text)
+            (output / "cathedral.stl").write_text("modified")
+            with self.assertRaisesRegex(ValueError, "differs from cached geometry"):
+                generator.report(output)
+            shutil.copyfile(cached / "cathedral.stl", output / "cathedral.stl")
+            (cached / "cathedral_no_floor.stl").write_text("corrupt")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                generator.report(output)
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                generator.generate(input_path, output)
+
+    @patch("jelly_mould.generator.logger")
+    def test_geometry_changes_invalidate_cache(self, _logger):
+        config = MouldConfig(
+            output_size_mm=12, silicone_thickness_mm=3, minimum_spine_mm=3,
+            interpolate_triangles=False,
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            input_path = root / "input.stl"
+            self.render(cube([12, 8, 6]), input_path)
+            output = root / "output"
+            generator = MouldGenerator(config)
+            generator.generate(input_path, output)
+            first = json.loads((output / ".cache" / "current.json").read_text())["key"]
+            config.wall_thickness_mm = 3
+            generator.generate(input_path, output)
+            second = json.loads((output / ".cache" / "current.json").read_text())["key"]
+            self.assertNotEqual(first, second)
+            self.render(cube([12, 8, 7]), input_path)
+            generator.generate(input_path, output)
+            third = json.loads((output / ".cache" / "current.json").read_text())["key"]
+            self.assertNotEqual(second, third)
 
 
 class InterpolationTests(unittest.TestCase):
@@ -67,10 +192,9 @@ class CathedralFloorTests(unittest.TestCase):
         cathedral = generator.generate_cathedral(grid, sizes)
         box = generator.generate_cathedral_box(sizes)
 
-        self.assertIn("// Raft/floor: 0.5 mm thick", cathedral.as_scad())
         width = sizes[1] - 2 * config.tolerance_mm - 1
         depth = sizes[0] - 2 * config.tolerance_mm - 1
-        probe = cube([width, depth, 0.5]).left(width / 2).back(depth / 2)
+        probe = cube([width, depth, 1]).left(width / 2).back(depth / 2)
         sentinel = cube([1, 1, 1]).right(100)
         collision = (cathedral.up(config.wall_thickness_mm) & box) + sentinel
 
@@ -102,10 +226,10 @@ class CathedralFloorTests(unittest.TestCase):
         self.assertGreater(float(vertices[:, 2].max()), config.wall_thickness_mm)
 
         floor_vertices, floor_triangles = meshes[1]
-        np.testing.assert_allclose(np.ptp(floor_vertices, axis=0), [width, depth, 0.5], atol=1e-4)
+        np.testing.assert_allclose(np.ptp(floor_vertices, axis=0), [width, depth, 1], atol=1e-4)
         faces = floor_vertices[floor_triangles]
         volume = abs(np.einsum("ij,ij->i", faces[:, 0], np.cross(faces[:, 1], faces[:, 2])).sum()) / 6
-        self.assertAlmostEqual(float(volume), width * depth * 0.5, delta=0.01)
+        self.assertAlmostEqual(float(volume), width * depth, delta=0.01)
 
         collision_vertices, _ = meshes[2]
         np.testing.assert_allclose(np.ptp(collision_vertices, axis=0), [1, 1, 1], atol=1e-4)

@@ -77,6 +77,16 @@ def generate(
         "--wall-thickness",
         help="Override wall thickness in millimeters",
     ),
+    chocolate_thickness: Optional[float] = typer.Option(
+        None,
+        "--chocolate-thickness",
+        help="Chocolate coating thickness in millimeters",
+    ),
+    chocolate_density: Optional[float] = typer.Option(
+        None,
+        "--chocolate-density",
+        help="Chocolate density in grams per milliliter",
+    ),
     no_interpolate: bool = typer.Option(
         False,
         "--no-interpolate",
@@ -134,6 +144,14 @@ def generate(
         if wall_thickness is not None:
             config.wall_thickness_mm = wall_thickness
             logger.info(f"Override: wall_thickness_mm = {wall_thickness}")
+
+        if chocolate_thickness is not None:
+            config.chocolate_thickness_mm = chocolate_thickness
+            logger.info(f"Override: chocolate_thickness_mm = {chocolate_thickness}")
+
+        if chocolate_density is not None:
+            config.chocolate_density_g_per_ml = chocolate_density
+            logger.info(f"Override: chocolate_density_g_per_ml = {chocolate_density}")
             
         if no_interpolate:
             config.interpolate_triangles = False
@@ -149,6 +167,8 @@ def generate(
             config_table.add_row("Slices per mm", str(config.slices_per_mm))
             config_table.add_row("Silicone thickness", f"{config.silicone_thickness_mm} mm")
             config_table.add_row("Wall thickness", f"{config.wall_thickness_mm} mm")
+            config_table.add_row("Chocolate thickness", f"{config.chocolate_thickness_mm} mm")
+            config_table.add_row("Chocolate density", f"{config.chocolate_density_g_per_ml} g/ml")
             config_table.add_row("Sample height ratio", str(config.sample_height_ratio))
             config_table.add_row("Interpolate triangles", str(config.interpolate_triangles))
             config_table.add_row("Minimum spine", f"{config.minimum_spine_mm} mm")
@@ -169,6 +189,40 @@ def generate(
     except Exception as e:
         logger.exception(f"Error during generation: {e}")
         console.print(f"[bold red]Error:[/bold red] {e}", style="red")
+        raise typer.Exit(code=1)
+
+
+@app.command()
+def report(
+    output_dir: Optional[Path] = typer.Option(
+        None, "--output", "-o", help="Output directory of a previous generation",
+    ),
+    config_file: Optional[Path] = typer.Option(
+        None, "--config", "-c", help="Configuration file used to select the output directory",
+        exists=True, dir_okay=False,
+    ),
+    chocolate_thickness: Optional[float] = typer.Option(
+        None, "--chocolate-thickness", help="Chocolate coating thickness in millimeters",
+    ),
+    chocolate_density: Optional[float] = typer.Option(
+        None, "--chocolate-density", help="Chocolate density in grams per milliliter",
+    ),
+) -> None:
+    """Recalculate a report for the last generated geometry without rerendering."""
+    setup_logging()
+    try:
+        config = load_config(config_file)
+        if output_dir is None:
+            output_dir = Path(config.output_dir)
+        if config_file is not None:
+            if chocolate_thickness is None:
+                chocolate_thickness = config.chocolate_thickness_mm
+            if chocolate_density is None:
+                chocolate_density = config.chocolate_density_g_per_ml
+        MouldGenerator(config).report(output_dir, chocolate_thickness, chocolate_density)
+        console.print(f"[green]Report saved:[/green] {output_dir / 'volumes.txt'}")
+    except Exception as e:
+        logger.error(f"Cannot generate report: {e}")
         raise typer.Exit(code=1)
 
 

@@ -23,6 +23,8 @@ class MouldConfig:
     interpolate_triangles: bool = True
     minimum_spine_mm: float = 20
     tolerance_mm: float = 0.2
+    chocolate_thickness_mm: float = 2
+    chocolate_density_g_per_ml: float = 1.3
     
     # Paths
     input_file: Optional[str] = None
@@ -106,6 +108,12 @@ minimum_spine_mm = 20
 
 # Tolerance in millimeters
 tolerance_mm = 0.2
+
+# Approximate chocolate coating thickness in millimeters
+chocolate_thickness_mm = 2
+
+# Estimated density of solid chocolate in grams per millilitre
+chocolate_density_g_per_ml = 1.3
 
 [paths]
 # Input STL file path

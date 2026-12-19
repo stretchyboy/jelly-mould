@@ -72,6 +72,46 @@ class GeneratePathsTests(unittest.TestCase):
                 self.assertIn("INPUT_FILE", result.output)
         generator.assert_not_called()
 
+    @patch("jelly_mould.cli.MouldGenerator")
+    def test_chocolate_thickness_override(self, generator):
+        result = self.runner.invoke(
+            app, ["generate", str(self.input_file), "--chocolate-thickness", "1.5"]
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(generator.call_args.args[0].chocolate_thickness_mm, 1.5)
+
+    @patch("jelly_mould.cli.MouldGenerator")
+    def test_chocolate_density_override(self, generator):
+        result = self.runner.invoke(
+            app, ["generate", str(self.input_file), "--chocolate-density", "1.25"]
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        self.assertEqual(generator.call_args.args[0].chocolate_density_g_per_ml, 1.25)
+
+    @patch("jelly_mould.cli.MouldGenerator")
+    def test_report_uses_output_and_coating_overrides(self, generator):
+        result = self.runner.invoke(
+            app, ["report", "--output", str(self.root),
+                  "--chocolate-thickness", "3", "--chocolate-density", "1.2"]
+        )
+        self.assertEqual(result.exit_code, 0, result.output)
+        generator.return_value.report.assert_called_once_with(self.root, 3, 1.2)
+
+    def test_report_without_cache_fails(self):
+        result = self.runner.invoke(app, ["report", "--output", str(self.root)])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("run generate first", result.output)
+
+    @patch("jelly_mould.cli.MouldGenerator")
+    def test_report_uses_explicit_config_chocolate_settings(self, generator):
+        self.config_file.write_text(
+            '[mould]\nchocolate_thickness_mm = 1.5\n'
+            'chocolate_density_g_per_ml = 1.25\n[paths]\noutput_dir = "results"\n'
+        )
+        result = self.runner.invoke(app, ["report", "--config", str(self.config_file)])
+        self.assertEqual(result.exit_code, 0, result.output)
+        generator.return_value.report.assert_called_once_with(Path("results"), 1.5, 1.25)
+
 
 if __name__ == "__main__":
     unittest.main()
